@@ -36,27 +36,12 @@ constexpr uint64_t kLifeStatesRva = 0x07C331D8u;
 constexpr uint32_t kHumanModelType = 0xF6A70676u;
 constexpr double kHoldOffSeconds = 2.0;
 constexpr double kFightHoldOffSeconds = 5.0;
-constexpr double kMusicLingerSeconds = 3.0;
 constexpr double kCheckSeconds = 0.1;
 
-constexpr uint64_t kQueryInitRva = 0x050E5730u;
-constexpr uint64_t kNearestEmitterRva = 0x05103010u;
-constexpr uint64_t kStationPlayingRva = 0x00C04880u;
 constexpr uint64_t kGrappleRefusalRva = 0x0379E6E0u;
 constexpr uint8_t kGrappleRefusalStart[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x49, 0x89, 0xD6, 0x8B, 0x05};
-constexpr uint64_t kEmitterManagerRva = 0x0AB5CDF8u;
-constexpr uint64_t kStationByHashRva = 0x009C9040u;
 constexpr uint64_t kHasTagRva = 0x00066B50u;
-constexpr uint8_t kQueryInitStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xC5, 0xF8, 0x57, 0xC0};
-constexpr uint8_t kNearestEmitterStart[] = {0x48, 0x83, 0xEC, 0x28, 0xE8};
-constexpr uint8_t kStationPlayingStart[] = {0xE9, 0x0B, 0x00, 0x00, 0x00};
-constexpr uint8_t kStationByHashStart[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x81, 0xFA};
-constexpr float kSpeakerRange = 25.0f;
 
-using QueryInit = void*(void* query);
-using NearestEmitter = uintptr_t(void* manager, void* query);
-using StationPlaying = bool(void* station);
-using StationByHash = uintptr_t(void* manager, uint32_t hash);
 using GrappleRefusal = int(void* attacker, void* target, uint8_t, uint8_t, uint8_t);
 using HasTag = bool(void* params, uint32_t hash);
 using BlockReason = int(void* ped);
@@ -71,7 +56,6 @@ struct Mod {
     double since_check = 0.0;
     double held_off = 0.0;
     bool tag_on = false;
-    double music_left = 0.0;
 };
 
 Mod g_mod;
@@ -269,31 +253,6 @@ bool own_radio_playing()
            call(vise::natives::AUDIO::_GET_PLAYER_RADIO_STATION_HAS_STARTED, started) && started.return_bool();
 }
 
-bool speaker_playing(uintptr_t ped)
-{
-    alignas(16) uint8_t query[0x80] = {};
-    __try {
-        uintptr_t manager = 0, tuned = 0;
-        uint32_t hash = 0;
-        uint8_t active = 0;
-        if (!safe_read(g_mod.base + kEmitterManagerRva, manager) || manager == 0u)
-            return false;
-        reinterpret_cast<QueryInit*>(g_mod.base + kQueryInitRva)(query);
-        *reinterpret_cast<uintptr_t*>(query + 0x10) = ped;
-        *reinterpret_cast<float*>(query + 0x18) = kSpeakerRange;
-        const uintptr_t nearest = reinterpret_cast<NearestEmitter*>(g_mod.base + kNearestEmitterRva)(
-            reinterpret_cast<void*>(manager), query);
-        if (nearest == 0u || !safe_read(nearest + 0x360u, tuned) || !safe_read(tuned + 8u, hash) || hash == 0u)
-            return false;
-        const uintptr_t station = reinterpret_cast<StationByHash*>(g_mod.base + kStationByHashRva)(
-            reinterpret_cast<void*>(manager), hash);
-        return station != 0u && safe_read(station + 0x614u, active) && active == 1u &&
-               reinterpret_cast<StationPlaying*>(g_mod.base + kStationPlayingRva)(reinterpret_cast<void*>(station));
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
 bool dancing(uintptr_t owner)
 {
     uintptr_t dance = 0;
@@ -317,14 +276,7 @@ enum class Gate { Open, Closed, Contested };
 Gate groove_gate(uintptr_t ped_pointer)
 {
     const vise::NativeHandle ped = my_ped();
-    if (!ped.valid() || in_vehicle(ped))
-        return Gate::Closed;
-    const bool speaker = speaker_playing(ped_pointer);
-    if (own_radio_playing())
-        g_mod.music_left = 0.0;
-    else if (speaker)
-        g_mod.music_left = kMusicLingerSeconds;
-    else if (g_mod.music_left <= 0.0)
+    if (!ped.valid() || in_vehicle(ped) || !own_radio_playing())
         return Gate::Closed;
     vise::Vec3 forward{};
     if (!vec_of(vise::natives::ENTITY::GET_ENTITY_FORWARD_VECTOR, ped, false, forward))
@@ -357,8 +309,6 @@ void VISE_CALL on_tick(void*, double dt_seconds)
     g_mod.since_check += dt_seconds;
     if (g_mod.held_off > 0.0)
         g_mod.held_off -= dt_seconds;
-    if (g_mod.music_left > 0.0)
-        g_mod.music_left -= dt_seconds;
     if (g_mod.since_check < kCheckSeconds)
         return;
     g_mod.since_check = 0.0;
@@ -405,7 +355,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     if (g_mod.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.0.0", "realdegrees"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.1.0", "realdegrees"); status != VISE_OK)
         return status;
     g_mod.host = api;
 
@@ -426,11 +376,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return std::memcmp(reinterpret_cast<const void*>(g_mod.base + rva), bytes, size) == 0;
     };
     if (!matches(kSetParamRva, kSetParamStart, sizeof(kSetParamStart)) ||
-        !matches(kQueryInitRva, kQueryInitStart, sizeof(kQueryInitStart)) ||
-        !matches(kNearestEmitterRva, kNearestEmitterStart, sizeof(kNearestEmitterStart)) ||
-        !matches(kStationPlayingRva, kStationPlayingStart, sizeof(kStationPlayingStart)) ||
         !matches(kGrappleRefusalRva, kGrappleRefusalStart, sizeof(kGrappleRefusalStart)) ||
-        !matches(kStationByHashRva, kStationByHashStart, sizeof(kStationByHashStart)) ||
         !matches(kHasTagRva, kSetParamStart, sizeof(kSetParamStart))) {
         api.log(VISE_LOG_WARN, "grooveanywhere: game code not found; inactive");
         return VISE_OK;
