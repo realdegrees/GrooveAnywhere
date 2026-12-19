@@ -64,6 +64,9 @@ constexpr float kCarHeight = 6.0f;
 constexpr float kCarStillSpeed = 1.0f;
 constexpr double kCarSeenSeconds = 1.0;
 constexpr size_t kCarsTracked = 32;
+constexpr size_t kCarsChecked = 4;
+constexpr uint64_t kEntityHandleRva = 0x002A6520u;
+constexpr uint8_t kEntityHandleStart[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38};
 
 constexpr char kDefaultSettings[] =
     "; Let cars that are driving count as music too, not only cars that are standing still.\n"
@@ -73,6 +76,7 @@ using GrappleRefusal = int(void* attacker, void* target, uint8_t, uint8_t, uint8
 using HasTag = bool(void* params, uint32_t hash);
 using BlockReason = int(void* ped);
 using SetParam = uint64_t(void* params, uint64_t hash, void* value, uint16_t count);
+using EntityHandle = void(void* entity, vise::NativeHandle* out, int mode);
 
 struct Mod {
     vise::Host host{nullptr};
@@ -305,8 +309,9 @@ bool car_still(uintptr_t car, const Position& where)
     return still;
 }
 
-bool car_radio_near(uintptr_t player)
+size_t cars_in_range(uintptr_t player, uintptr_t (&cars)[kCarsChecked])
 {
+    size_t found = 0;
     __try {
         const uintptr_t pool = *reinterpret_cast<const uintptr_t*>(g_mod.base + kPartPoolRva);
         if (pool == 0u)
@@ -317,10 +322,10 @@ bool car_radio_near(uintptr_t player)
         const uint32_t* marks = *reinterpret_cast<const uint32_t* const*>(pool + 0x28u);
         const uint32_t mask = *reinterpret_cast<const uint32_t*>(pool + 0x30u);
         if (start == 0u || marks == nullptr || size != kPartSize || count > kMaxParts)
-            return false;
+            return 0u;
         const int32_t setting = *reinterpret_cast<const int32_t*>(g_mod.base + kMediaVolumeRva);
         if (setting == 0)
-            return false;
+            return 0u;
         float media = 1.0f;
         if (setting > 0 && setting <= kMediaVolumeMax) {
             media = static_cast<float>(setting) / static_cast<float>(kMediaVolumeFull);
@@ -351,11 +356,56 @@ bool car_radio_near(uintptr_t player)
             const float dx = where.x - me.x + static_cast<float>(where.cell_x - me.cell_x) * kCellSize;
             const float dy = where.y - me.y + static_cast<float>(where.cell_y - me.cell_y) * kCellSize;
             if (dx * dx + dy * dy <= range * range && std::fabs(where.z - me.z) < kCarHeight &&
-                (g_mod.moving_cars || car_still(car, where)))
-                return true;
+                (g_mod.moving_cars || car_still(car, where))) {
+                cars[found++] = car;
+                if (found == kCarsChecked)
+                    break;
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+    return found;
+}
+
+bool entity_handle(uintptr_t entity, vise::NativeHandle& out)
+{
+    __try {
+        reinterpret_cast<EntityHandle*>(g_mod.base + kEntityHandleRva)(reinterpret_cast<void*>(entity), &out, 2);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool usable(vise::NativeHandle handle)
+{
+    const uint32_t lanes[] = {static_cast<uint32_t>(handle.lo), static_cast<uint32_t>(handle.lo >> 32u),
+                              static_cast<uint32_t>(handle.hi), static_cast<uint32_t>(handle.hi >> 32u)};
+    for (const uint32_t lane : lanes)
+        if (lane == 0xFFFFFFFFu)
+            return false;
+    return handle.valid();
+}
+
+// A car's radio data keeps reading "on" after the game has switched the radio off, so the game decides.
+bool radio_on(uintptr_t car)
+{
+    alignas(16) vise::NativeHandle handle{};
+    if (!entity_handle(car, handle) || !usable(handle))
+        return false;
+    vise::NativeCall c;
+    c.push_handle(handle);
+    c.push_bool(false);
+    return call(vise::natives::AUDIO::_GET_ENTITY_RADIO_IS_ON, c) && c.return_bool();
+}
+
+bool car_radio_near(uintptr_t player)
+{
+    uintptr_t cars[kCarsChecked];
+    const size_t found = cars_in_range(player, cars);
+    for (size_t i = 0; i < found; ++i)
+        if (radio_on(cars[i]))
+            return true;
     return false;
 }
 
@@ -499,7 +549,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     if (g_mod.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.2.0", "realdegrees"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.2.1", "realdegrees"); status != VISE_OK)
         return status;
     g_mod.host = api;
     load_settings();
@@ -522,7 +572,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     };
     if (!matches(kSetParamRva, kSetParamStart, sizeof(kSetParamStart)) ||
         !matches(kGrappleRefusalRva, kGrappleRefusalStart, sizeof(kGrappleRefusalStart)) ||
-        !matches(kHasTagRva, kSetParamStart, sizeof(kSetParamStart))) {
+        !matches(kHasTagRva, kSetParamStart, sizeof(kSetParamStart)) ||
+        !matches(kEntityHandleRva, kEntityHandleStart, sizeof(kEntityHandleStart))) {
         api.log(VISE_LOG_WARN, "grooveanywhere: game code not found; inactive");
         return VISE_OK;
     }
