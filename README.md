@@ -9,9 +9,11 @@ headphones or from a car. With this mod the dance action is also available
 whenever your headphones are playing or a car near you has its radio on.
 
 - Works anywhere on foot while your headphones are playing.
-- Works near any car with its radio on, parked or passing. The reach follows
-  how loud it is outside the car: up to 25 m, less with a quiet radio or with
-  doors and windows closed.
+- Works near any standing car with its radio on. The reach follows how loud it
+  is outside the car: 25 m at full volume, less with a quiet radio, with doors
+  and windows closed, or with the game's music volume turned down.
+- Mods that raise the music volume past 100% extend the reach, up to 150%.
+- Cars that are driving do not count unless you turn that on, see Settings.
 - Dancing near radios is the game's own feature and is left alone.
 - Grapple and weapon input keeps priority over dancing.
 
@@ -23,7 +25,15 @@ Needs [Vodka](https://github.com/skuza-oss/vodka) with
 1. Download `GrooveAnywhere.asi` from [Releases](https://github.com/realdegrees/GrooveAnywhere/releases).
 2. Put it in the `plugins` folder next to `vodka.exe`.
 
-To uninstall, delete the file.
+To uninstall, delete the file and `GrooveAnywhere.ini`.
+
+## Settings
+
+On first start the mod creates `GrooveAnywhere.ini` next to itself. Changes
+apply the next time the game starts.
+
+- `include_moving_cars = false`: set to `true` to let cars that are driving
+  count as music too, not only cars that are standing still.
 
 ## Build
 

@@ -51,12 +51,23 @@ constexpr uint32_t kCarRadioStationOffset = 0x230u;
 constexpr uint32_t kCarRadioVolumeOffset = 0x40Cu;
 constexpr uint32_t kCarRadioOpenOffset = 0x440u;
 constexpr float kCarClosedLoudness = 0.5f;
+constexpr uint64_t kMediaVolumeRva = 0x09F15E98u;
+constexpr int32_t kMediaVolumeFull = 10;
+constexpr int32_t kMediaVolumeMax = 20;
+constexpr float kMediaBoostShare = 0.5f;
 constexpr float kCarMinRange = 4.0f;
 constexpr uint32_t kCarRadioOnOffset = 0x447u;
 constexpr uint32_t kCarRadioOwnerOffset = 0x458u;
 constexpr uint8_t kVehiclePoolType = 2u;
 constexpr float kCarRange = 25.0f;
 constexpr float kCarHeight = 6.0f;
+constexpr float kCarStillSpeed = 1.0f;
+constexpr double kCarSeenSeconds = 1.0;
+constexpr size_t kCarsTracked = 32;
+
+constexpr char kDefaultSettings[] =
+    "; Let cars that are driving count as music too, not only cars that are standing still.\n"
+    "include_moving_cars = false\n";
 
 using GrappleRefusal = int(void* attacker, void* target, uint8_t, uint8_t, uint8_t);
 using HasTag = bool(void* params, uint32_t hash);
@@ -72,6 +83,8 @@ struct Mod {
     double since_check = 0.0;
     double held_off = 0.0;
     bool tag_on = false;
+    double clock = 0.0;
+    bool moving_cars = false;
 };
 
 Mod g_mod;
@@ -262,6 +275,36 @@ bool someone_in_reach(uintptr_t player, const vise::Vec3& forward)
     return false;
 }
 
+struct CarSeen {
+    uintptr_t car;
+    Position where;
+    double at;
+};
+
+CarSeen g_cars[kCarsTracked];
+
+bool car_still(uintptr_t car, const Position& where)
+{
+    CarSeen* seen = nullptr;
+    CarSeen* oldest = &g_cars[0];
+    for (CarSeen& entry : g_cars) {
+        if (entry.car == car)
+            seen = &entry;
+        if (entry.at < oldest->at)
+            oldest = &entry;
+    }
+    const double elapsed = seen != nullptr ? g_mod.clock - seen->at : 0.0;
+    bool still = false;
+    if (elapsed > 0.0 && elapsed <= kCarSeenSeconds) {
+        const float dx = where.x - seen->where.x + static_cast<float>(where.cell_x - seen->where.cell_x) * kCellSize;
+        const float dy = where.y - seen->where.y + static_cast<float>(where.cell_y - seen->where.cell_y) * kCellSize;
+        const float dz = where.z - seen->where.z;
+        still = std::sqrt(dx * dx + dy * dy + dz * dz) <= kCarStillSpeed * static_cast<float>(elapsed);
+    }
+    *(seen != nullptr ? seen : oldest) = {car, where, g_mod.clock};
+    return still;
+}
+
 bool car_radio_near(uintptr_t player)
 {
     __try {
@@ -275,6 +318,15 @@ bool car_radio_near(uintptr_t player)
         const uint32_t mask = *reinterpret_cast<const uint32_t*>(pool + 0x30u);
         if (start == 0u || marks == nullptr || size != kPartSize || count > kMaxParts)
             return false;
+        const int32_t setting = *reinterpret_cast<const int32_t*>(g_mod.base + kMediaVolumeRva);
+        if (setting == 0)
+            return false;
+        float media = 1.0f;
+        if (setting > 0 && setting <= kMediaVolumeMax) {
+            media = static_cast<float>(setting) / static_cast<float>(kMediaVolumeFull);
+            if (media > 1.0f)
+                media = 1.0f + (media - 1.0f) * kMediaBoostShare;
+        }
         const Position me = *reinterpret_cast<const Position*>(player + kEntityPositionOffset);
         const uintptr_t car_radio = g_mod.base + kCarRadioVtableRva;
         for (uint32_t i = 0; i < count; ++i) {
@@ -292,12 +344,14 @@ bool car_radio_near(uintptr_t player)
                 continue;
             float open = *reinterpret_cast<const float*>(radio + kCarRadioOpenOffset);
             open = open > 0.0f ? (open < 1.0f ? open : 1.0f) : 0.0f;
-            const float loudness = (volume < 1.0f ? volume : 1.0f) * (kCarClosedLoudness + (1.0f - kCarClosedLoudness) * open);
+            const float loudness =
+                media * (volume < 1.0f ? volume : 1.0f) * (kCarClosedLoudness + (1.0f - kCarClosedLoudness) * open);
             const float range = kCarRange * loudness > kCarMinRange ? kCarRange * loudness : kCarMinRange;
             const Position where = *reinterpret_cast<const Position*>(car + kEntityPositionOffset);
             const float dx = where.x - me.x + static_cast<float>(where.cell_x - me.cell_x) * kCellSize;
             const float dy = where.y - me.y + static_cast<float>(where.cell_y - me.cell_y) * kCellSize;
-            if (dx * dx + dy * dy <= range * range && std::fabs(where.z - me.z) < kCarHeight)
+            if (dx * dx + dy * dy <= range * range && std::fabs(where.z - me.z) < kCarHeight &&
+                (g_mod.moving_cars || car_still(car, where)))
                 return true;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -363,8 +417,39 @@ bool write_tag(uintptr_t params, bool on)
     }
 }
 
+void load_settings()
+{
+    HMODULE self = nullptr;
+    wchar_t path[MAX_PATH];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&g_mod), &self))
+        return;
+    const DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
+    if (length < 4u || length >= MAX_PATH)
+        return;
+    wcscpy_s(path + length - 3u, 4u, L"ini");
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path, L"r") != 0 || file == nullptr) {
+        if (_wfopen_s(&file, path, L"w") == 0 && file != nullptr) {
+            std::fputs(kDefaultSettings, file);
+            std::fclose(file);
+        }
+        return;
+    }
+    char line[256];
+    while (std::fgets(line, sizeof(line), file) != nullptr) {
+        char key[64], value[64];
+        if (sscanf_s(line, " %63[^=; \t] = %63s", key, static_cast<unsigned>(sizeof(key)), value,
+                     static_cast<unsigned>(sizeof(value))) == 2 &&
+            std::strcmp(key, "include_moving_cars") == 0)
+            g_mod.moving_cars = _stricmp(value, "true") == 0 || std::strcmp(value, "1") == 0;
+    }
+    std::fclose(file);
+}
+
 void VISE_CALL on_tick(void*, double dt_seconds)
 {
+    g_mod.clock += dt_seconds;
     g_mod.since_check += dt_seconds;
     if (g_mod.held_off > 0.0)
         g_mod.held_off -= dt_seconds;
@@ -417,6 +502,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.2.0", "realdegrees"); status != VISE_OK)
         return status;
     g_mod.host = api;
+    load_settings();
 
     vise_target_image_info_v1 image{};
     image.size = sizeof(image);
