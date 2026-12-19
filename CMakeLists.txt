@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GrooveAnywhere VERSION 1.1.0 LANGUAGES CXX)
+project(GrooveAnywhere VERSION 1.2.0 LANGUAGES CXX)
 
 set(VISE_SDK_INCLUDE_DIR "" CACHE PATH "Path to VISE sdk/include")
 if(NOT EXISTS "${VISE_SDK_INCLUDE_DIR}/vise.hpp")

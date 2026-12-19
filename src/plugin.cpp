@@ -42,6 +42,22 @@ constexpr uint64_t kGrappleRefusalRva = 0x0379E6E0u;
 constexpr uint8_t kGrappleRefusalStart[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x49, 0x89, 0xD6, 0x8B, 0x05};
 constexpr uint64_t kHasTagRva = 0x00066B50u;
 
+constexpr uint64_t kPartPoolRva = 0x0758FC30u;
+constexpr uint32_t kPartSize = 0x20u;
+constexpr uint32_t kMaxParts = 65536u;
+constexpr uint32_t kRadioPart = 0x6E24E5B7u;
+constexpr uint64_t kCarRadioVtableRva = 0x0662D490u;
+constexpr uint32_t kCarRadioStationOffset = 0x230u;
+constexpr uint32_t kCarRadioVolumeOffset = 0x40Cu;
+constexpr uint32_t kCarRadioOpenOffset = 0x440u;
+constexpr float kCarClosedLoudness = 0.5f;
+constexpr float kCarMinRange = 4.0f;
+constexpr uint32_t kCarRadioOnOffset = 0x447u;
+constexpr uint32_t kCarRadioOwnerOffset = 0x458u;
+constexpr uint8_t kVehiclePoolType = 2u;
+constexpr float kCarRange = 25.0f;
+constexpr float kCarHeight = 6.0f;
+
 using GrappleRefusal = int(void* attacker, void* target, uint8_t, uint8_t, uint8_t);
 using HasTag = bool(void* params, uint32_t hash);
 using BlockReason = int(void* ped);
@@ -246,6 +262,49 @@ bool someone_in_reach(uintptr_t player, const vise::Vec3& forward)
     return false;
 }
 
+bool car_radio_near(uintptr_t player)
+{
+    __try {
+        const uintptr_t pool = *reinterpret_cast<const uintptr_t*>(g_mod.base + kPartPoolRva);
+        if (pool == 0u)
+            return false;
+        const uintptr_t start = *reinterpret_cast<const uintptr_t*>(pool);
+        const uint32_t size = *reinterpret_cast<const uint32_t*>(pool + 0x08u);
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(pool + 0x0Cu);
+        const uint32_t* marks = *reinterpret_cast<const uint32_t* const*>(pool + 0x28u);
+        const uint32_t mask = *reinterpret_cast<const uint32_t*>(pool + 0x30u);
+        if (start == 0u || marks == nullptr || size != kPartSize || count > kMaxParts)
+            return false;
+        const Position me = *reinterpret_cast<const Position*>(player + kEntityPositionOffset);
+        const uintptr_t car_radio = g_mod.base + kCarRadioVtableRva;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uintptr_t part = start + static_cast<uintptr_t>(i) * kPartSize;
+            if (*reinterpret_cast<const uint32_t*>(part + 0x18u) != kRadioPart || (marks[i] & mask) != mask)
+                continue;
+            const uintptr_t radio = *reinterpret_cast<const uintptr_t*>(part);
+            if (radio == 0u || *reinterpret_cast<const uintptr_t*>(radio) != car_radio ||
+                *reinterpret_cast<const uint8_t*>(radio + kCarRadioOnOffset) != 1u ||
+                *reinterpret_cast<const uintptr_t*>(radio + kCarRadioStationOffset) == 0u)
+                continue;
+            const float volume = *reinterpret_cast<const float*>(radio + kCarRadioVolumeOffset);
+            const uintptr_t car = *reinterpret_cast<const uintptr_t*>(radio + kCarRadioOwnerOffset);
+            if (!(volume > 0.0f) || car == 0u || *reinterpret_cast<const uint8_t*>(car + 0x30u) != kVehiclePoolType)
+                continue;
+            float open = *reinterpret_cast<const float*>(radio + kCarRadioOpenOffset);
+            open = open > 0.0f ? (open < 1.0f ? open : 1.0f) : 0.0f;
+            const float loudness = (volume < 1.0f ? volume : 1.0f) * (kCarClosedLoudness + (1.0f - kCarClosedLoudness) * open);
+            const float range = kCarRange * loudness > kCarMinRange ? kCarRange * loudness : kCarMinRange;
+            const Position where = *reinterpret_cast<const Position*>(car + kEntityPositionOffset);
+            const float dx = where.x - me.x + static_cast<float>(where.cell_x - me.cell_x) * kCellSize;
+            const float dy = where.y - me.y + static_cast<float>(where.cell_y - me.cell_y) * kCellSize;
+            if (dx * dx + dy * dy <= range * range && std::fabs(where.z - me.z) < kCarHeight)
+                return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
 bool own_radio_playing()
 {
     vise::NativeCall on, started;
@@ -276,7 +335,7 @@ enum class Gate { Open, Closed, Contested };
 Gate groove_gate(uintptr_t ped_pointer)
 {
     const vise::NativeHandle ped = my_ped();
-    if (!ped.valid() || in_vehicle(ped) || !own_radio_playing())
+    if (!ped.valid() || in_vehicle(ped) || (!own_radio_playing() && !car_radio_near(ped_pointer)))
         return Gate::Closed;
     vise::Vec3 forward{};
     if (!vec_of(vise::natives::ENTITY::GET_ENTITY_FORWARD_VECTOR, ped, false, forward))
@@ -355,7 +414,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     if (g_mod.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.1.0", "realdegrees"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.2.0", "realdegrees"); status != VISE_OK)
         return status;
     g_mod.host = api;
 

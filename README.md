@@ -2,13 +2,16 @@
 
 # GrooveAnywhere
 
-Dance to your headphones in GTA VI.
+Dance to your headphones and to car radios in GTA VI.
 
 The game lets you dance near a playing radio, but not to the music in your
-headphones. With this mod the dance action is also available whenever your
-headphones are playing.
+headphones or from a car. With this mod the dance action is also available
+whenever your headphones are playing or a car near you has its radio on.
 
 - Works anywhere on foot while your headphones are playing.
+- Works near any car with its radio on, parked or passing. The reach follows
+  how loud it is outside the car: up to 25 m, less with a quiet radio or with
+  doors and windows closed.
 - Dancing near radios is the game's own feature and is left alone.
 - Grapple and weapon input keeps priority over dancing.
 
