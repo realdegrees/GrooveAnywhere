@@ -50,21 +50,36 @@ constexpr uint64_t kCarRadioVtableRva = 0x0662D490u;
 constexpr uint32_t kCarRadioStationOffset = 0x230u;
 constexpr uint32_t kCarRadioVolumeOffset = 0x40Cu;
 constexpr uint32_t kCarRadioOpenOffset = 0x440u;
-constexpr float kCarClosedLoudness = 0.5f;
+constexpr float kMuffledLoudness = 0.5f;
 constexpr uint64_t kMediaVolumeRva = 0x09F15E98u;
 constexpr int32_t kMediaVolumeFull = 10;
 constexpr int32_t kMediaVolumeMax = 20;
 constexpr float kMediaBoostShare = 0.5f;
-constexpr float kCarMinRange = 4.0f;
+constexpr float kMusicMinRange = 4.0f;
 constexpr uint32_t kCarRadioOnOffset = 0x447u;
 constexpr uint32_t kCarRadioOwnerOffset = 0x458u;
 constexpr uint8_t kVehiclePoolType = 2u;
-constexpr float kCarRange = 25.0f;
+constexpr float kMusicRange = 25.0f;
 constexpr float kCarHeight = 6.0f;
 constexpr float kCarStillSpeed = 1.0f;
 constexpr double kCarSeenSeconds = 1.0;
 constexpr size_t kCarsTracked = 32;
 constexpr size_t kCarsChecked = 4;
+constexpr uint64_t kRadioManagerRva = 0x0AB5CDF8u;
+constexpr uint32_t kStationsOffset = 0x40u;
+constexpr uint32_t kStationCountOffset = 0x840u;
+constexpr uint32_t kMaxStations = 256u;
+constexpr uint32_t kStationEmitterCountOffset = 0x354u;
+constexpr uint32_t kStationEmittersOffset = 0x358u;
+constexpr uint32_t kMaxStationEmitters = 256u;
+constexpr uint64_t kSpeakerVtableRva = 0x061D96F0u;
+constexpr uint32_t kSpeakerVolumeOffset = 0x39Cu;
+constexpr uint32_t kSpeakerAlwaysOnOffset = 0x3D4u;
+constexpr uint32_t kSpeakerPlayerControlledOffset = 0x3D5u;
+constexpr uint32_t kSpeakerOnOffset = 0x3D7u;
+constexpr uint32_t kSpeakerPropOffset = 0x3E8u;
+constexpr uint32_t kSpeakerPositionOffset = 0x3F0u;
+constexpr uint32_t kEntityInteriorOffset = 0xA0u;
 constexpr uint64_t kEntityHandleRva = 0x002A6520u;
 constexpr uint8_t kEntityHandleStart[] = {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38};
 
@@ -309,6 +324,20 @@ bool car_still(uintptr_t car, const Position& where)
     return still;
 }
 
+float media_loudness()
+{
+    const int32_t setting = *reinterpret_cast<const int32_t*>(g_mod.base + kMediaVolumeRva);
+    if (setting < 0 || setting > kMediaVolumeMax)
+        return 1.0f;
+    const float media = static_cast<float>(setting) / static_cast<float>(kMediaVolumeFull);
+    return media > 1.0f ? 1.0f + (media - 1.0f) * kMediaBoostShare : media;
+}
+
+float music_range(float loudness)
+{
+    return kMusicRange * loudness > kMusicMinRange ? kMusicRange * loudness : kMusicMinRange;
+}
+
 size_t cars_in_range(uintptr_t player, uintptr_t (&cars)[kCarsChecked])
 {
     size_t found = 0;
@@ -323,15 +352,9 @@ size_t cars_in_range(uintptr_t player, uintptr_t (&cars)[kCarsChecked])
         const uint32_t mask = *reinterpret_cast<const uint32_t*>(pool + 0x30u);
         if (start == 0u || marks == nullptr || size != kPartSize || count > kMaxParts)
             return 0u;
-        const int32_t setting = *reinterpret_cast<const int32_t*>(g_mod.base + kMediaVolumeRva);
-        if (setting == 0)
+        const float media = media_loudness();
+        if (media <= 0.0f)
             return 0u;
-        float media = 1.0f;
-        if (setting > 0 && setting <= kMediaVolumeMax) {
-            media = static_cast<float>(setting) / static_cast<float>(kMediaVolumeFull);
-            if (media > 1.0f)
-                media = 1.0f + (media - 1.0f) * kMediaBoostShare;
-        }
         const Position me = *reinterpret_cast<const Position*>(player + kEntityPositionOffset);
         const uintptr_t car_radio = g_mod.base + kCarRadioVtableRva;
         for (uint32_t i = 0; i < count; ++i) {
@@ -350,8 +373,8 @@ size_t cars_in_range(uintptr_t player, uintptr_t (&cars)[kCarsChecked])
             float open = *reinterpret_cast<const float*>(radio + kCarRadioOpenOffset);
             open = open > 0.0f ? (open < 1.0f ? open : 1.0f) : 0.0f;
             const float loudness =
-                media * (volume < 1.0f ? volume : 1.0f) * (kCarClosedLoudness + (1.0f - kCarClosedLoudness) * open);
-            const float range = kCarRange * loudness > kCarMinRange ? kCarRange * loudness : kCarMinRange;
+                media * (volume < 1.0f ? volume : 1.0f) * (kMuffledLoudness + (1.0f - kMuffledLoudness) * open);
+            const float range = music_range(loudness);
             const Position where = *reinterpret_cast<const Position*>(car + kEntityPositionOffset);
             const float dx = where.x - me.x + static_cast<float>(where.cell_x - me.cell_x) * kCellSize;
             const float dy = where.y - me.y + static_cast<float>(where.cell_y - me.cell_y) * kCellSize;
@@ -409,6 +432,67 @@ bool car_radio_near(uintptr_t player)
     return false;
 }
 
+vise::Vec3 world_position(uintptr_t entity)
+{
+    const Position at = *reinterpret_cast<const Position*>(entity + kEntityPositionOffset);
+    return {at.x + static_cast<float>(at.cell_x) * kCellSize, at.y + static_cast<float>(at.cell_y) * kCellSize, at.z};
+}
+
+bool speaker_near(uintptr_t player)
+{
+    __try {
+        const uintptr_t manager = *reinterpret_cast<const uintptr_t*>(g_mod.base + kRadioManagerRva);
+        const float media = media_loudness();
+        if (manager == 0u || media <= 0.0f)
+            return false;
+        const uint32_t stations = *reinterpret_cast<const uint32_t*>(manager + kStationCountOffset);
+        if (stations > kMaxStations)
+            return false;
+        const uintptr_t speaker_vtable = g_mod.base + kSpeakerVtableRva;
+        const vise::Vec3 me = world_position(player);
+        const uint16_t my_interior = *reinterpret_cast<const uint16_t*>(player + kEntityInteriorOffset);
+        for (uint32_t s = 0; s < stations; ++s) {
+            const uintptr_t station = *reinterpret_cast<const uintptr_t*>(manager + kStationsOffset + s * 8u);
+            if (station == 0u)
+                continue;
+            const uint32_t count = *reinterpret_cast<const uint32_t*>(station + kStationEmitterCountOffset);
+            const uintptr_t emitters = *reinterpret_cast<const uintptr_t*>(station + kStationEmittersOffset);
+            if (emitters == 0u || count > kMaxStationEmitters)
+                continue;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uintptr_t speaker = *reinterpret_cast<const uintptr_t*>(emitters + i * 8u);
+                if (speaker == 0u || *reinterpret_cast<const uintptr_t*>(speaker) != speaker_vtable ||
+                    *reinterpret_cast<const uint8_t*>(speaker + kSpeakerOnOffset) != 1u ||
+                    *reinterpret_cast<const uint8_t*>(speaker + kSpeakerAlwaysOnOffset) != 1u ||
+                    *reinterpret_cast<const uint8_t*>(speaker + kSpeakerPlayerControlledOffset) != 0u)
+                    continue;
+                const float volume = *reinterpret_cast<const float*>(speaker + kSpeakerVolumeOffset);
+                if (!(volume > 0.0f))
+                    continue;
+                float loudness = media * (volume < 1.0f ? volume : 1.0f);
+                vise::Vec3 where{};
+                const uintptr_t prop = *reinterpret_cast<const uintptr_t*>(speaker + kSpeakerPropOffset);
+                if (prop != 0u) {
+                    where = world_position(prop);
+                    if (*reinterpret_cast<const uint16_t*>(prop + kEntityInteriorOffset) != my_interior)
+                        loudness *= kMuffledLoudness;
+                } else {
+                    const float* fixed = reinterpret_cast<const float*>(speaker + kSpeakerPositionOffset);
+                    if (fixed[0] == 0.0f && fixed[1] == 0.0f && fixed[2] == 0.0f)
+                        continue;
+                    where = {fixed[0], fixed[1], fixed[2]};
+                }
+                const float range = music_range(loudness);
+                const float dx = where.x - me.x, dy = where.y - me.y, dz = where.z - me.z;
+                if (dx * dx + dy * dy + dz * dz <= range * range)
+                    return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
 bool own_radio_playing()
 {
     vise::NativeCall on, started;
@@ -439,7 +523,8 @@ enum class Gate { Open, Closed, Contested };
 Gate groove_gate(uintptr_t ped_pointer)
 {
     const vise::NativeHandle ped = my_ped();
-    if (!ped.valid() || in_vehicle(ped) || (!own_radio_playing() && !car_radio_near(ped_pointer)))
+    if (!ped.valid() || in_vehicle(ped) ||
+        (!own_radio_playing() && !speaker_near(ped_pointer) && !car_radio_near(ped_pointer)))
         return Gate::Closed;
     vise::Vec3 forward{};
     if (!vec_of(vise::natives::ENTITY::GET_ENTITY_FORWARD_VECTOR, ped, false, forward))
@@ -549,7 +634,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     if (g_mod.host)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.2.1", "realdegrees"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "GrooveAnywhere", "1.3.0", "realdegrees"); status != VISE_OK)
         return status;
     g_mod.host = api;
     load_settings();
